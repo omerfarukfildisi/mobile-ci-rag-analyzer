@@ -21,7 +21,7 @@ with mock.patch.dict(sys.modules, {
     "agentops.analyzer": _stub("agentops.analyzer", OllamaAnalyzer=object),
     "agentops.log_models": _stub("agentops.log_models", CiLog=object),
 }):
-    from agentops.evaluation_runner import Evaluator, parse_args
+    from agentops.evaluation_runner import EvalConfig, Evaluator, parse_args
 
 # The legacy heuristic says "signing" for this row, the label says otherwise.
 ROW = {
@@ -40,6 +40,10 @@ class LabelGtModeTest(unittest.TestCase):
         row = {k: v for k, v in ROW.items() if k != "main_category"}
         with self.assertRaisesRegex(ValueError, "test-001"):
             Evaluator.gt_main_category(row, "label")
+
+    def test_label_is_the_python_default(self) -> None:
+        self.assertEqual(Evaluator.gt_main_category(ROW), "resource")
+        self.assertEqual(EvalConfig(name="t", model="m", rag_enabled=False).gt_mode, "label")
 
     def test_label_is_the_cli_default(self) -> None:
         with mock.patch.object(sys, "argv", ["evaluation_runner"]):

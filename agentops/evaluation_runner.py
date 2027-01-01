@@ -23,7 +23,7 @@ class EvalConfig:
     rag_enabled: bool
     rag_all: bool = False
     think: bool | None = None
-    gt_mode: str = "legacy"
+    gt_mode: str = "label"
 
 
 class EvalAnalyzer(OllamaAnalyzer):
@@ -219,7 +219,7 @@ class Evaluator:
         return category
 
     @staticmethod
-    def gt_main_category(row: dict[str, Any], mode: str = "legacy") -> str:
+    def gt_main_category(row: dict[str, Any], mode: str = "label") -> str:
         if mode == "label":
             return Evaluator.gt_main_category_label(row)
         if mode == "semantic":
