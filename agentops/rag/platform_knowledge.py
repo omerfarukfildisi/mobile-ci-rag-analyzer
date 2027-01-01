@@ -23,6 +23,7 @@ from typing import Optional
 
 from .qdrant_client import (
     get_qdrant_client,
+    apply_exclusions,
     PointStruct,
     VectorParams,
     Filter,
@@ -51,6 +52,7 @@ class PlatformRecord:
     tool_version: str           # Hangi versiyonda görüldüğü (opsiyonel, "" olabilir)
     source: str                 # apple_docs | gradle_docs | stackoverflow | manual
     tags: list[str] = field(default_factory=list)
+    source_ids: list[str] = field(default_factory=list)  # dataset record ids
 
     def to_payload(self) -> dict:
         return {
@@ -63,6 +65,7 @@ class PlatformRecord:
             "tool_version": self.tool_version,
             "source": self.source,
             "tags": self.tags,
+            "source_ids": self.source_ids,
         }
 
     def get_embed_text(self) -> str:
@@ -164,7 +167,7 @@ class PlatformKnowledgeRAG:
         results = self.client.search(
             collection_name=self.collection_name,
             query_vector=vector,
-            query_filter=query_filter,
+            query_filter=apply_exclusions(query_filter),
             limit=top_k,
             with_payload=True,
         )
@@ -256,6 +259,7 @@ class PlatformKnowledgeRAG:
                     tool_version="",
                     source="jenkins",
                     tags=[item.get("id", ""), error_type],
+                    source_ids=[item["id"]],
                 )
                 records.append(record)
 

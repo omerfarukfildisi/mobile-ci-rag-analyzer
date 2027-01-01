@@ -28,6 +28,7 @@ from typing import Optional
 
 from .qdrant_client import (
     get_qdrant_client,
+    apply_exclusions,
     PointStruct,
     VectorParams,
     Filter,
@@ -62,6 +63,7 @@ class ConflictRecord:
     platform: str               # ios | android | shared
     explanation: str            # Neden bu conflict oluştu
     tags: list[str] = field(default_factory=list)
+    source_ids: list[str] = field(default_factory=list)  # dataset record ids
 
     def to_payload(self) -> dict:
         return {
@@ -73,6 +75,7 @@ class ConflictRecord:
             "platform": self.platform,
             "explanation": self.explanation,
             "tags": self.tags,
+            "source_ids": self.source_ids,
         }
 
     def get_embed_text(self) -> str:
@@ -176,7 +179,7 @@ class ConflictResolutionRAG:
         results = self.client.search(
             collection_name=self.collection_name,
             query_vector=vector,
-            query_filter=query_filter,
+            query_filter=apply_exclusions(query_filter),
             limit=top_k,
             with_payload=True,
         )
@@ -279,6 +282,7 @@ class ConflictResolutionRAG:
                     platform=platform,
                     explanation=rca,
                     tags=[item.get("id", ""), error_type],
+                    source_ids=[item["id"]],
                 )
                 records.append(record)
 

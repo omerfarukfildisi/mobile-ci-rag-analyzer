@@ -16,6 +16,8 @@ from __future__ import annotations
 import os
 from typing import Optional
 
+from ..loo import excluded_source_ids
+
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
@@ -37,6 +39,7 @@ __all__ = [
     "MatchValue",
     "Distance",
     "CountResult",
+    "apply_exclusions",
 ]
 
 
@@ -56,3 +59,21 @@ def get_qdrant_client() -> QdrantClient:
     if api_key:
         return QdrantClient(url=url, api_key=api_key)
     return QdrantClient(url=url)
+
+
+def apply_exclusions(query_filter: Optional[Filter]) -> Optional[Filter]:
+    """Adds must_not conditions for the source records excluded via agentops.loo."""
+    excluded = excluded_source_ids()
+    if not excluded:
+        return query_filter
+    must_not = [
+        FieldCondition(key="source_ids", match=MatchValue(value=source_id))
+        for source_id in excluded
+    ]
+    if query_filter is None:
+        return Filter(must_not=must_not)
+    return Filter(
+        must=query_filter.must,
+        should=query_filter.should,
+        must_not=list(query_filter.must_not or []) + must_not,
+    )

@@ -121,7 +121,9 @@ class OllamaAnalyzer:
         }
         resp = requests.post(url, json=payload, timeout=120)
         resp.raise_for_status()
-        return resp.json().get("response", "").strip()
+        data = resp.json()
+        self.last_usage = data
+        return data.get("response", "").strip()
 
     def _parse_json(self, content: str) -> dict:
         """LLM çıktısından JSON bloğunu çıkarır."""

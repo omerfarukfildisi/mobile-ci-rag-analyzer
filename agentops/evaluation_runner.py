@@ -14,6 +14,11 @@ import requests
 
 from .analyzer import OllamaAnalyzer
 from .log_models import CiLog
+from .loo import exclude_source_ids, ids_to_exclude
+
+
+# The only file the collections are seeded from (tools/seed_collections.py).
+INDEXED_DATASET = Path(__file__).parent / "data" / "dataset.jsonl"
 
 
 @dataclass
@@ -24,6 +29,9 @@ class EvalConfig:
     rag_all: bool = False
     think: bool | None = None
     gt_mode: str = "label"
+    loo: bool = True
+    backend: str = "ollama"
+    provider: str = ""
 
 
 class EvalAnalyzer(OllamaAnalyzer):
@@ -34,9 +42,56 @@ class EvalAnalyzer(OllamaAnalyzer):
     the `thinking` field).
     """
 
-    def __init__(self, *args: Any, think: bool | None = None, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, think: bool | None = None, client: Any = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.eval_think = think
+        self.client = client  # OpenRouterClient, or None for Ollama
+        self.reset_metrics()
+        # Wrap the bound methods so subclasses' overrides are timed too.
+        build_rag_context, call_ollama = self._build_rag_context, getattr(self, "_call_ollama", None)
+
+        def timed_rag(*a: Any, **kw: Any) -> str:
+            started = time.perf_counter()
+            context = build_rag_context(*a, **kw)
+            self.metrics["retrieval_sec"] = time.perf_counter() - started
+            self.metrics["rag_context_chars"] = len(context)
+            return context
+
+        def timed_llm(model: str, prompt: str) -> str:
+            started = time.perf_counter()
+            if self.client is None:
+                text = call_ollama(model, prompt)
+                self.metrics["llm_sec"] = time.perf_counter() - started
+                usage = getattr(self, "last_usage", {})
+                self.metrics["prompt_tokens"] = usage.get("prompt_eval_count")
+                self.metrics["completion_tokens"] = usage.get("eval_count")
+                return text
+            try:
+                text, meta = self.client.complete(prompt)
+            except Exception as e:
+                # analyze() turns any exception into an ontology fallback; keep
+                # it so the runner can count a hard error instead.
+                self.llm_error = e
+                raise
+            self.metrics.update(meta)
+            return text
+
+        self._build_rag_context = timed_rag
+        self._call_ollama = timed_llm
+
+    def reset_metrics(self) -> None:
+        self.metrics: dict[str, Any] = {
+            "retrieval_sec": None, "llm_sec": None,
+            "prompt_tokens": None, "completion_tokens": None,
+            "rag_context_chars": 0,
+        }
+        self.last_usage: dict[str, Any] = {}
+        self.llm_error: Exception | None = None
+        self.fell_back = False
+
+    def _ontology_fallback(self, log: CiLog):
+        self.fell_back = True
+        return super()._ontology_fallback(log)
 
 
 class RAGAllAnalyzer(EvalAnalyzer):
@@ -106,6 +161,7 @@ class RAGAllAnalyzer(EvalAnalyzer):
         resp = requests.post(url, json=payload, timeout=300)
         resp.raise_for_status()
         data = resp.json()
+        self.last_usage = data
         return data.get("response", "").strip()
 
 
@@ -118,6 +174,15 @@ class Evaluator:
         if limit > 0:
             rows = rows[:limit]
         return rows
+
+    @staticmethod
+    def _measurements(metrics: dict[str, Any], total: float) -> dict[str, Any]:
+        out = dict(metrics)
+        out["total_sec"] = total
+        for key in ("retrieval_sec", "llm_sec", "total_sec"):
+            if out[key] is not None:
+                out[key] = round(out[key], 3)
+        return out
 
     @staticmethod
     def gt_main_category_legacy(row: dict[str, Any]) -> str:
@@ -246,10 +311,13 @@ class Evaluator:
         os.environ["ENABLE_RAG_ROUTING"] = "1" if cfg.rag_enabled else "0"
         os.environ["OLLAMA_RCA_MODEL"] = cfg.model
 
-        if cfg.rag_all:
-            analyzer: EvalAnalyzer = RAGAllAnalyzer(rca_model=cfg.model, think=cfg.think)
-        else:
-            analyzer = EvalAnalyzer(rca_model=cfg.model, think=cfg.think)
+        client = None
+        if cfg.backend == "openrouter":
+            from .openrouter import OpenRouterClient
+            client = OpenRouterClient(cfg.model, cfg.provider)
+
+        analyzer_cls = RAGAllAnalyzer if cfg.rag_all else EvalAnalyzer
+        analyzer: EvalAnalyzer = analyzer_cls(rca_model=cfg.model, think=cfg.think, client=client)
 
         latencies: list[float] = []
         correct = 0
@@ -258,18 +326,26 @@ class Evaluator:
         hard_errors = 0
         per_row: list[dict[str, Any]] = []
 
+        corpus = Evaluator(str(INDEXED_DATASET)).load_rows(0) if cfg.loo else []
+
         for i, row in enumerate(rows, start=1):
             log = self.to_cilog(row, i)
             gt = self.gt_main_category(row, cfg.gt_mode)
+            analyzer.reset_metrics()
+            excluded = ids_to_exclude(row, corpus) if cfg.loo else []
             t0 = time.perf_counter()
             try:
-                out = analyzer.analyze(log)
+                with exclude_source_ids(excluded):
+                    out = analyzer.analyze(log)
                 dt = time.perf_counter() - t0
+                if analyzer.llm_error is not None:
+                    raise analyzer.llm_error
                 latencies.append(dt)
                 ok = out.main_category == gt
                 if ok:
                     correct += 1
-                if out.explanation.lower().startswith("pattern-based classification"):
+                fallback = analyzer.fell_back or out.explanation.lower().startswith("pattern-based classification")
+                if fallback:
                     parse_fallbacks += 1
                     fallback_ids.append(str(row.get("id", f"row-{i}")))
                 per_row.append({
@@ -281,6 +357,9 @@ class Evaluator:
                     "ok": ok,
                     "confidence": round(float(getattr(out, "confidence", 0.0) or 0.0), 3),
                     "latency_sec": round(dt, 3),
+                    **self._measurements(analyzer.metrics, dt),
+                    "parse_fallback": fallback,
+                    "excluded_ids": excluded,
                 })
             except Exception as e:
                 hard_errors += 1
@@ -291,6 +370,18 @@ class Evaluator:
                     "ok": False,
                     "error": str(e)[:200],
                 })
+
+        extra = {
+            "backend": cfg.backend,
+            "model": cfg.model,
+            "provider_requested": cfg.provider,
+            "loo": cfg.loo,
+            "num_predict": int(os.getenv("OLLAMA_NUM_PREDICT", "180")),
+            "reasoning_rows": sum(bool(r.get("reasoning_returned")) for r in per_row),
+        }
+        for key in ("retrieval_sec", "llm_sec", "total_sec", "prompt_tokens", "completion_tokens"):
+            values = [r[key] for r in per_row if r.get(key) is not None]
+            extra[f"{key}_median"] = round(statistics.median(values), 3) if values else None
 
         n = len(latencies)
         if n == 0:
@@ -306,6 +397,7 @@ class Evaluator:
                 "main_category_acc": 0.0,
                 "latency_median_sec": None,
                 "latency_p95_sec": None,
+                **extra,
                 "per_row": per_row,
             }
 
@@ -323,6 +415,7 @@ class Evaluator:
             "main_category_acc": round(correct / n, 4),
             "latency_median_sec": round(statistics.median(ordered), 3),
             "latency_p95_sec": round(ordered[p95_idx], 3),
+            **extra,
             "per_row": per_row,
         }
 
@@ -337,6 +430,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--think", choices=["auto", "on", "off"], default="auto")
     p.add_argument("--gt-mode", choices=["label", "legacy", "semantic"], default="label")
     p.add_argument("--out", default="", help="optional json output path")
+    p.add_argument("--no-loo", action="store_true",
+                   help="allow retrieval to return the record being analyzed (leave-one-out is on by default)")
+    p.add_argument("--backend", choices=["ollama", "openrouter"], default="ollama")
+    p.add_argument("--provider", default="",
+                   help="openrouter only: pin requests to this provider slug, without fallbacks")
     return p.parse_args()
 
 
@@ -357,6 +455,9 @@ def main() -> None:
         rag_all=(args.rag == "all"),
         think=think_val,
         gt_mode=args.gt_mode,
+        loo=not args.no_loo,
+        backend=args.backend,
+        provider=args.provider,
     )
     evaluator = Evaluator(args.dataset)
     rows = evaluator.load_rows(args.limit)

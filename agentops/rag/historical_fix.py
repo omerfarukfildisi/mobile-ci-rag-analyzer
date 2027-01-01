@@ -21,6 +21,7 @@ from typing import Optional
 
 from .qdrant_client import (
     get_qdrant_client,
+    apply_exclusions,
     PointStruct,
     VectorParams,
     Filter,
@@ -47,6 +48,7 @@ class FixRecord:
     platform: str             # ios | android | shared
     source: str               # jenkins | github_actions | manual
     tags: list[str] = field(default_factory=list)
+    source_ids: list[str] = field(default_factory=list)  # dataset record ids
 
     def to_payload(self) -> dict:
         return {
@@ -57,6 +59,7 @@ class FixRecord:
             "platform": self.platform,
             "source": self.source,
             "tags": self.tags,
+            "source_ids": self.source_ids,
         }
 
     def get_embed_text(self) -> str:
@@ -222,7 +225,7 @@ class HistoricalFixRAG:
         results = self.client.search(
             collection_name=self.collection_name,
             query_vector=vector,
-            query_filter=query_filter,
+            query_filter=apply_exclusions(query_filter),
             limit=top_k,
             with_payload=True,
         )
@@ -282,95 +285,11 @@ class HistoricalFixRAG:
           expected_response  → fix_description
           fix.code           → fix_diff
           metadata.platform  → platform
-          metadata.error_type→ category (main_category'e map edilir)
+          main_category      → category (elle doğrulanmış etiket)
           "jenkins"          → source (sabit)
           id                 → tags[0]
         """
         from ..log_models import MAIN_CATEGORIES
-
-        MAIN_CATEGORY_MAP = {
-            # Resource / network
-            "git_fetch_timeout":                            "resource",
-            "git_clone_timeout":                            "resource",
-            "git_fetch_disconnect_during_large_clone":      "resource",
-            "disk_full":                                    "resource",
-            "agent_connection_drop":                        "resource",
-            "agent_channel_disconnected":                   "resource",
-            "upload_network_failure":                       "resource",
-            "curl_connection_timeout_internal_api":         "resource",
-            "slack_notification_dns_failure":               "resource",
-            "upload_server_rejection":                      "resource",
-            "upload_distro_api_nil_response":               "resource",
-            "upload_response_empty_json_array":             "resource",
-            "jenkins_agent_offline_cleanup_plus_ai_review_http500": "resource",
-            # Dependency / package management
-            "dependency_error":                             "dependency",
-            "cocoapods_error":                              "dependency",
-            "spm_error":                                    "dependency",
-            "spm_dns_resolution_failure":                   "dependency",
-            "spm_dns_resolution_failure_inside_gym":        "dependency",
-            "spm_dns_resolution_failure_public_github":     "dependency",
-            "spm_resolution_failure":                       "dependency",
-            "spm_package_resolution_network_dns_failure":   "dependency",
-            "spm_submodule_and_binary_artifact_resolution_failure": "dependency",
-            "unresolved_reference_missing_dependency":      "dependency",
-            # Merge conflict
-            "merge_conflict":                               "merge_conflict",
-            "git_merge_conflict":                           "merge_conflict",
-            "git_merge_conflict_pre_build":                 "merge_conflict",
-            "merge_conflict_mixed_add_add_and_content":     "merge_conflict",
-            "merge_conflict_spm_dependency_files":          "merge_conflict",
-            "merge_conflict_single_constants_file":         "merge_conflict",
-            "merge_conflict_add_add_github_instructions_file": "merge_conflict",
-            "merge_conflict_remote_config_infrastructure":  "merge_conflict",
-            # Signing / auth
-            "codesign_error":                               "signing",
-            "authentication_error":                         "authentication",
-            "credential_error":                             "authentication",
-            "spm_credential_error":                         "authentication",
-            # Build artifact (her şey için fallback + explicit tipler)
-            "xcfilelist_error":                             "build_artifact",
-            "build_error":                                  "build_artifact",
-            "xcode_build_error":                            "build_artifact",
-            "swiftlint_xcfilelist_missing":                 "build_artifact",
-            "swift_compilation_error":                      "build_artifact",
-            "gradle_daemon_disappeared":                    "build_artifact",
-            "gradle_daemon_connection_error":               "build_artifact",
-            "gradle_r8_hung_no_progress":                   "build_artifact",
-            "gradle_journal_lock_contention":               "build_artifact",
-            "gradle_cache_lock_timeout_concurrent_build":   "build_artifact",
-            "gradle_daemon_jvm_crash_during_d8_dexing":     "build_artifact",
-            "agp_classloader_instrumentation_failure":      "build_artifact",
-            "kotlin_compile_error":                         "build_artifact",
-            "kotlin_compile_error_missing_localization_keys": "build_artifact",
-            "kotlin_daemon_crash_on_manual_abort":          "build_artifact",
-            "kapt_compile_error":                           "build_artifact",
-            "unit_test_compile_error":                      "build_artifact",
-            "unit_test_compilation_failure_sonar_quality_gate_unknown": "build_artifact",
-            "unit_test_kotlin_compilation_failure_non_blocking": "build_artifact",
-            "compose_parameter_not_found_breaking_api_change": "build_artifact",
-            "derived_data_module_cache_corruption":         "build_artifact",
-            "archive_failed_swiftformat_assetcatalog":      "build_artifact",
-            "archive_failed_swiftformat_only":              "build_artifact",
-            "archive_failed_swiftformat_plugin_artifact_missing": "build_artifact",
-            "archive_failed_swiftlint_runner_devtools_invalid_manifest": "build_artifact",
-            "export_failed":                                "build_artifact",
-            "xcodebuild_settings_timeout":                  "build_artifact",
-            "manifest_merger_duplicate_deeplink_destination": "build_artifact",
-            "fastlane_scheme_resolution_failure":           "build_artifact",
-            "fastlane_versioning_plugin_version_extraction_failed": "build_artifact",
-            "jenkinsfile_syntax_error":                     "build_artifact",
-            "snapshot_test_mismatch":                       "build_artifact",
-            "xcode_test_scheme_14_failures_exit_65":        "build_artifact",
-            "android_lint_vital_baseline_created":          "build_artifact",
-            "branch_not_found":                             "build_artifact",
-            "git_push_non_fast_forward":                    "build_artifact",
-            "git_checkout_null_branch":                     "build_artifact",
-            "manual_abort_gradle_clean":                    "build_artifact",
-            "manual_abort_before_gradle":                   "build_artifact",
-            "manual_abort_during_r8_minification":          "build_artifact",
-            "upstream_pipeline_cancelled_during_gradle_build": "build_artifact",
-        }
 
         records = []
         with open(path, "r", encoding="utf-8") as f:
@@ -380,10 +299,10 @@ class HistoricalFixRAG:
                     continue
                 item = json.loads(line)
 
-                error_type = item.get("metadata", {}).get("error_type", "build_artifact")
-                category = MAIN_CATEGORY_MAP.get(error_type, "build_artifact")
+                category = item.get("main_category")
                 if category not in MAIN_CATEGORIES:
-                    category = "build_artifact"
+                    raise ValueError(
+                        f"record {item.get('id', '<no id>')!r} has no valid main_category")
 
                 fix_code = ""
                 fix = item.get("fix", {})
@@ -405,6 +324,7 @@ class HistoricalFixRAG:
                     platform=item.get("metadata", {}).get("platform", "ios"),
                     source="jenkins",
                     tags=[item.get("id", "")],
+                    source_ids=[item["id"]],
                 )
                 records.append(record)
 

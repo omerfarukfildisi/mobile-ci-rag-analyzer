@@ -8,7 +8,7 @@ setup(
         "pydantic>=2.0.0",
         "python-dotenv>=1.0.0",
         "requests>=2.28.0",
-        "qdrant-client>=1.6.0",
+        "qdrant-client>=1.9.0,<1.16",  # later releases drop QdrantClient.search
         "fastapi>=0.100.0",
         "uvicorn>=0.20.0",
     ],

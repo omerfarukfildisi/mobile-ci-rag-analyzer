@@ -2,7 +2,7 @@
 
 > RAG-augmented root cause analysis for iOS & Android mobile CI/CD pipelines.
 
-Mobile CI/CD pipelines fail in recurring, predictable patterns. This system automatically intercepts Jenkins build failures, retrieves semantically similar historical fixes from a Qdrant vector database, and generates structured root cause analysis using a locally-run LLM — entirely on-premise, no cloud API required.
+Mobile CI/CD pipelines fail in recurring, predictable patterns. This system automatically intercepts Jenkins build failures, retrieves semantically similar historical fixes from a Qdrant vector database, and generates structured root cause analysis using a locally-run LLM — on-premise by default, no cloud API required (only the optional evaluation backend `openrouter` calls one).
 
 ---
 
@@ -57,7 +57,7 @@ Dependency RAG                   Conflict Resolution
 - **4 specialized RAG collections** — each tuned for a different failure class
 - **Semantic routing** — error type detection picks the right knowledge base before querying
 - **100-entry anonymized dataset** — real iOS/Android CI failure patterns with ground truth RCA
-- **Fully local** — Qdrant + Ollama, no data leaves your infrastructure
+- **Fully local** — Qdrant + Ollama, no data leaves your infrastructure (unless you evaluate with `--backend openrouter`)
 - **Feedback loop** — low-confidence results go to a pending queue; human-approved fixes are promoted back into the vector store
 - **Jenkins-native** — single `post { failure { ... } }` block integration
 - **n8n automation** — routes results to Slack channels and Bitbucket PR comments
@@ -159,6 +159,7 @@ cd mobile-ci-rag-analyzer
 python -m venv .venv
 source .venv/bin/activate
 
+pip install -r requirements.txt
 pip install -e .
 ```
 
@@ -185,24 +186,11 @@ RAG_MIN_SCORE=0.60
 
 ### 4. Seed the vector database
 
-```python
-from agentops.rag.historical_fix import HistoricalFixRAG
-from agentops.rag.dependency import DependencyRAG
-from agentops.rag.platform_knowledge import PlatformKnowledgeRAG
-from agentops.rag.conflict_resolution import ConflictResolutionRAG
-
-dataset = "agentops/data/dataset.jsonl"
-
-for rag_cls in [HistoricalFixRAG, DependencyRAG, PlatformKnowledgeRAG, ConflictResolutionRAG]:
-    rag = rag_cls()
-    rag.ensure_collection()
-    rag.seed_defaults_if_empty(dataset)
-```
-
-Or via CLI:
 ```bash
-python -m agentops.cli db-status
+python tools/seed_collections.py
 ```
+
+This drops and rebuilds the four RAG collections from `agentops/data/dataset.jsonl` only; other files such as `fault_injection.jsonl` are never indexed. Every point built from a record carries its id (`source_ids`) so that the evaluation can leave it out; the hand-written default dependency patterns have none. `python -m agentops.cli db-status` shows the collection sizes.
 
 ### 5. Run demo analyses
 
@@ -302,6 +290,27 @@ python -m agentops.evaluation_runner \
 ```
 
 `--rag` takes `on` (routing), `off` (no retrieval) or `all`. `--limit` defaults to 5 records; `0` runs the whole dataset.
+
+### Leave-one-out
+
+By default, retrieval never returns points built from the record being analyzed, or from records with an identical `log_chunk`. `--no-loo` turns this off.
+
+### OpenRouter backend
+
+`--backend openrouter` sends the prompt to OpenRouter instead of the local LLM. **The CI log excerpt and retrieved context then leave your machine.** Ollama is still needed for embeddings.
+
+```bash
+OLLAMA_NUM_PREDICT=600 python -m agentops.evaluation_runner \
+  --backend openrouter \
+  --model meta-llama/llama-3.1-8b-instruct \
+  --provider coreweave/bf16 \
+  --rag on --limit 0 \
+  --out eval_results/my_run.json
+```
+
+The key is read from `OPENROUTER_API_KEY` (or the `export` line in `~/.zshrc`). `--provider` pins one provider without fallbacks. Models and providers used are listed in [docs/eval_models.md](docs/eval_models.md).
+
+Each result row records `retrieval_sec`, `llm_sec`, `total_sec`, `prompt_tokens` and `completion_tokens`; the summary has their medians.
 
 ### Evaluated configurations
 
