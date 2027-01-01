@@ -125,6 +125,12 @@ Dependency RAG                   Conflict Resolution
 }
 ```
 
+### Ground truth labels
+
+Each record has a `main_category` field whose value was verified by hand, following [docs/labeling_guideline.md](docs/labeling_guideline.md). The evaluation runner uses it as ground truth by default (`--gt-mode label`); the heuristic modes remain available as `--gt-mode legacy` and `--gt-mode semantic`.
+
+The labels are kept in `agentops/data/main_category_labels.csv`. After editing that file, run `python3 tools/apply_labels.py` to update the dataset. `python3 tools/compare_labels.py` shows where the legacy heuristic disagrees with the labels.
+
 ---
 
 ## Quick Start

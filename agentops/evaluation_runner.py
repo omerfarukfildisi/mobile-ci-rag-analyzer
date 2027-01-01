@@ -211,7 +211,17 @@ class Evaluator:
         return Evaluator.gt_main_category_legacy(row)
 
     @staticmethod
+    def gt_main_category_label(row: dict[str, Any]) -> str:
+        """Hand-verified ground truth; see docs/labeling_guideline.md."""
+        category = row.get("main_category")
+        if not category:
+            raise ValueError(f"record {row.get('id', '<no id>')!r} has no main_category")
+        return category
+
+    @staticmethod
     def gt_main_category(row: dict[str, Any], mode: str = "legacy") -> str:
+        if mode == "label":
+            return Evaluator.gt_main_category_label(row)
         if mode == "semantic":
             return Evaluator.gt_main_category_semantic(row)
         return Evaluator.gt_main_category_legacy(row)
@@ -325,7 +335,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--name", default="RAG-Routing (8B, ours)")
     p.add_argument("--rag", choices=["on", "off", "all"], default="on")
     p.add_argument("--think", choices=["auto", "on", "off"], default="auto")
-    p.add_argument("--gt-mode", choices=["legacy", "semantic"], default="legacy")
+    p.add_argument("--gt-mode", choices=["label", "legacy", "semantic"], default="label")
     p.add_argument("--out", default="", help="optional json output path")
     return p.parse_args()
 
