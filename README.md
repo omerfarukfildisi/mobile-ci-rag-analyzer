@@ -125,6 +125,12 @@ Dependency RAG                   Conflict Resolution
 }
 ```
 
+### Ground truth labels
+
+Each record has a `main_category` field whose value was verified by hand, following [docs/labeling_guideline.md](docs/labeling_guideline.md). The evaluation runner uses it as ground truth by default (`--gt-mode label`); the heuristic modes remain available as `--gt-mode legacy` and `--gt-mode semantic`.
+
+The labels are kept in `agentops/data/main_category_labels.csv`. After editing that file, run `python3 tools/apply_labels.py` to update the dataset. `python3 tools/compare_labels.py` shows where the legacy heuristic disagrees with the labels.
+
 ---
 
 ## Quick Start
@@ -281,24 +287,29 @@ python -m agentops.cli promote <run_id> --pr-title "Fix: SPM DNS timeout"
 
 ## Evaluation
 
-Evaluation results comparing model versions (8B / 9B) and RAG modes (no RAG / RAG routing / RAG all) are stored in `eval_results/`.
+Evaluation results comparing model versions (8B / 9B) and RAG modes (no RAG / RAG routing / RAG all) are written to the path given with `--out`. The `eval_results/` folder is not part of the repository; create it yourself before running, as the first command below does.
 
 ```bash
-# Run evaluation against the dataset
+# Run evaluation against the full dataset (requires Ollama and Qdrant, see Quick Start)
+mkdir -p eval_results
 python -m agentops.evaluation_runner \
   --dataset agentops/data/dataset.jsonl \
-  --mode rag_routing \
-  --model llama3.1:8b:8b \
-  --output eval_results/my_run.json
+  --limit 0 \
+  --model llama3.1:8b \
+  --rag on \
+  --gt-mode label \
+  --out eval_results/my_run.json
 ```
+
+`--rag` takes `on` (routing), `off` (no retrieval) or `all`. `--limit` defaults to 5 records; `0` runs the whole dataset.
 
 ### Evaluated configurations
 
-| Mode | Description |
-|---|---|
-| `no_rag` | LLM only, no retrieval |
-| `rag_routing` | Semantic routing → targeted collection query |
-| `rag_all` | Query all 4 collections, merge results |
+| Mode | Flag | Description |
+|---|---|---|
+| `no_rag` | `--rag off` | LLM only, no retrieval |
+| `rag_routing` | `--rag on` | Semantic routing → targeted collection query |
+| `rag_all` | `--rag all` | Query all 4 collections, merge results |
 
 ---
 
