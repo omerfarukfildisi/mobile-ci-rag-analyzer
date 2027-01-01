@@ -287,7 +287,7 @@ python -m agentops.cli promote <run_id> --pr-title "Fix: SPM DNS timeout"
 
 ## Evaluation
 
-Evaluation results comparing model versions (8B / 9B) and RAG modes (no RAG / RAG routing / RAG all) are stored in `eval_results/`.
+Evaluation results comparing model versions (8B / 9B) and RAG modes (no RAG / RAG routing / RAG all) are written to the path given with `--out`. The `eval_results/` folder is not part of the repository; create it yourself before running, as the first command below does.
 
 ```bash
 # Run evaluation against the full dataset (requires Ollama and Qdrant, see Quick Start)
@@ -305,11 +305,11 @@ python -m agentops.evaluation_runner \
 
 ### Evaluated configurations
 
-| Mode | Description |
-|---|---|
-| `no_rag` | LLM only, no retrieval |
-| `rag_routing` | Semantic routing → targeted collection query |
-| `rag_all` | Query all 4 collections, merge results |
+| Mode | Flag | Description |
+|---|---|---|
+| `no_rag` | `--rag off` | LLM only, no retrieval |
+| `rag_routing` | `--rag on` | Semantic routing → targeted collection query |
+| `rag_all` | `--rag all` | Query all 4 collections, merge results |
 
 ---
 
