@@ -133,7 +133,7 @@ class RouterTest(unittest.TestCase):
         result, prompts = self._run([self._row(category="signing")], router="oracle")
         [row] = result["per_row"]
         self.assertEqual((row["router"], row["guessed_category"]), ("oracle", "signing"))
-        self.assertIn("[historical] fix <true>", prompts[0])
+        self.assertIn("Notes: fix <true>", prompts[0])
         self.assertNotIn("fix <other>", prompts[0])
 
     def test_keyword_router_keeps_the_pattern_guess(self) -> None:
@@ -147,7 +147,7 @@ class RouterTest(unittest.TestCase):
         self._index("droid", "signing", 0.9, platform="android")
         result, prompts = self._run([self._row()])
         self.assertTrue(result["per_row"][0]["rag_fallback"])
-        self.assertIn("[historical] fix <droid>", prompts[0])
+        self.assertIn("Notes: fix <droid>", prompts[0])
 
         self._index("ios", "signing", 0.5, platform="ios")
         result, prompts = self._run([self._row()])

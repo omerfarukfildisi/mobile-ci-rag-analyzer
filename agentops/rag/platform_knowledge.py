@@ -32,6 +32,7 @@ from .qdrant_client import (
     Distance,
 )
 from .embedder import embed_text
+from ..retrieval import check_vector
 
 
 COLLECTION_NAME = "platform_knowledge"
@@ -91,6 +92,7 @@ class PlatformResult:
     source: str
     score: float
     tags: list[str] = field(default_factory=list)
+    source_ids: list[str] = field(default_factory=list)
 
 
 class PlatformKnowledgeRAG:
@@ -154,7 +156,7 @@ class PlatformKnowledgeRAG:
         top_k: int = 5,
     ) -> list[PlatformResult]:
         self.ensure_collection()
-        vector = embed_text(query)
+        vector = check_vector(embed_text(query))
 
         conditions = []
         if platform:
@@ -182,6 +184,7 @@ class PlatformKnowledgeRAG:
                 source=r.payload.get("source", ""),
                 score=r.score,
                 tags=r.payload.get("tags", []),
+                source_ids=r.payload.get("source_ids", []),
             )
             for r in results
         ]

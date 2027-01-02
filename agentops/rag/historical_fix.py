@@ -30,6 +30,7 @@ from .qdrant_client import (
     Distance,
 )
 from .embedder import embed_text
+from ..retrieval import check_vector
 
 
 COLLECTION_NAME = "historical_fixes"
@@ -49,6 +50,7 @@ class FixRecord:
     source: str               # jenkins | github_actions | manual
     tags: list[str] = field(default_factory=list)
     source_ids: list[str] = field(default_factory=list)  # dataset record ids
+    fix: str = ""             # What was done to fix it; empty when unknown
 
     def to_payload(self) -> dict:
         return {
@@ -60,6 +62,7 @@ class FixRecord:
             "source": self.source,
             "tags": self.tags,
             "source_ids": self.source_ids,
+            "fix": self.fix,
         }
 
     def get_embed_text(self) -> str:
@@ -89,6 +92,9 @@ class FixResult:
     source: str
     score: float
     tags: list[str] = field(default_factory=list)
+    failure_log: str = ""
+    fix: str = ""
+    source_ids: list[str] = field(default_factory=list)
 
 
 class HistoricalFixRAG:
@@ -207,7 +213,7 @@ class HistoricalFixRAG:
             platform: Filtre — ios | android | shared (opsiyonel)
             top_k: Kaç sonuç döndürülsün
         """
-        vector = embed_text(query)
+        vector = check_vector(embed_text(query))
 
         # Filtre oluştur
         conditions = []
@@ -239,6 +245,9 @@ class HistoricalFixRAG:
                 source=r.payload.get("source", ""),
                 score=r.score,
                 tags=r.payload.get("tags", []),
+                failure_log=r.payload.get("failure_log", ""),
+                fix=r.payload.get("fix", ""),
+                source_ids=r.payload.get("source_ids", []),
             )
             for r in results
         ]
@@ -284,6 +293,7 @@ class HistoricalFixRAG:
           log_chunk          → failure_log
           expected_response  → fix_description
           fix.code           → fix_diff
+          fix.description    → fix (yoksa fix.code; fix metinse kendisi)
           metadata.platform  → platform
           main_category      → category (elle doğrulanmış etiket)
           "jenkins"          → source (sabit)
@@ -308,6 +318,9 @@ class HistoricalFixRAG:
                 fix = item.get("fix", {})
                 if isinstance(fix, dict):
                     fix_code = fix.get("code", fix.get("diff", ""))
+                    fix_text = fix.get("description") or fix.get("code") or ""
+                else:
+                    fix_text = fix if isinstance(fix, str) else ""
 
                 # fix_description: önce expected_response, yoksa ground_truth_rca
                 fix_description = (
@@ -325,6 +338,7 @@ class HistoricalFixRAG:
                     source="jenkins",
                     tags=[item.get("id", "")],
                     source_ids=[item["id"]],
+                    fix=fix_text,
                 )
                 records.append(record)
 

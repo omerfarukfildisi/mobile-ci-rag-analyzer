@@ -37,6 +37,7 @@ from .qdrant_client import (
     Distance,
 )
 from .embedder import embed_text
+from ..retrieval import check_vector
 
 
 COLLECTION_NAME = "conflict_resolution"
@@ -101,6 +102,7 @@ class ConflictResult:
     explanation: str
     score: float
     tags: list[str] = field(default_factory=list)
+    source_ids: list[str] = field(default_factory=list)
 
 
 class ConflictResolutionRAG:
@@ -164,7 +166,7 @@ class ConflictResolutionRAG:
         platform: Optional[str] = None,
         top_k: int = 5,
     ) -> list[ConflictResult]:
-        vector = embed_text(query)
+        vector = check_vector(embed_text(query))
 
         conditions = []
         if conflict_type:
@@ -194,6 +196,7 @@ class ConflictResolutionRAG:
                 explanation=r.payload.get("explanation", ""),
                 score=r.score,
                 tags=r.payload.get("tags", []),
+                source_ids=r.payload.get("source_ids", []),
             )
             for r in results
         ]

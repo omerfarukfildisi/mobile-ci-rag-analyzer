@@ -52,6 +52,40 @@ Dependency RAG                   Conflict Resolution
 
 ---
 
+## Prompt
+
+The LLM gets these sections, in this order:
+
+| Section | Content | When |
+|---|---|---|
+| `CI LOG` | platform, pipeline, branch, commit and the failure excerpt of the log | always |
+| `SIMILAR PAST FAILURES` | category counts of the 5 most similar `historical_fixes` records (no category or platform filter) | retrieval is on and there is at least one neighbor |
+| `RAG CONTEXT` | retrieved examples | retrieval is on and something was found |
+| `TASK` | category definitions and the JSON to return | always |
+
+The similar-failures section looks like this, most frequent category first, ties to the most similar record:
+
+```
+=== SIMILAR PAST FAILURES ===
+Categories of the 5 most similar past failures: resource x4, build_artifact x1
+These may not match the current failure; the log takes precedence.
+```
+
+The kNN router votes on the result of that same search; the `oracle` and `keyword` routers change only which modules are queried.
+
+A past failure appears in `RAG CONTEXT` as follows, the same way in routing and in RAG-All. `Log` is the last 300 characters of the stored log, and the `Fix` line is left out when the record has no fix:
+
+```
+[historical] Category: <category>
+Log: <end of the failure log>
+Notes: <what is known about the failure>
+Fix: <what was done to fix it>
+```
+
+Routing takes 3 historical examples and 1 example from each other module, from at most 2 modules; RAG-All takes 5 from each of the 4 modules. When the context is over its character limit, whole examples are dropped from the end.
+
+---
+
 ## Features
 
 - **4 specialized RAG collections** — each tuned for a different failure class
@@ -291,6 +325,8 @@ python -m agentops.evaluation_runner \
 
 `--rag` takes `on` (routing), `off` (no retrieval) or `all`. `--limit` defaults to 5 records; `0` runs the whole dataset.
 
+`--rag off` does no retrieval at all. In the other modes, a Qdrant, embedding or module error makes the record a hard error and the LLM is not called; finding nothing is not an error. The CLI and the service instead print a warning and continue without that part.
+
 ### Leave-one-out
 
 By default, retrieval never returns points built from the record being analyzed, or from records with an identical `log_chunk`. `--no-loo` turns this off.
@@ -311,6 +347,13 @@ OLLAMA_NUM_PREDICT=600 python -m agentops.evaluation_runner \
 The key is read from `OPENROUTER_API_KEY` (or the `export` line in `~/.zshrc`). `--provider` pins one provider without fallbacks. Models and providers used are listed in [docs/eval_models.md](docs/eval_models.md).
 
 Each result row records `retrieval_sec`, `llm_sec`, `total_sec`, `prompt_tokens` and `completion_tokens`; the summary has their medians.
+
+Each row also records what the model wrote and what it was given:
+
+- `root_cause`, `explanation`, `suggestion`: the model's own text, untruncated; empty when its reply could not be parsed.
+- `hint_neighbors`: record id, category and score of the neighbors behind `SIMILAR PAST FAILURES`.
+- `rag_sources`: module, `source_ids` and score of every example that reached the prompt. Hand-written dependency patterns have no `source_ids`.
+- `rag_dropped`: examples left out because of the context limit.
 
 ### Evaluated configurations
 
@@ -335,6 +378,7 @@ mobile-ci-rag-analyzer/
 │   ├── log_models.py          # CiLog, AnalysisResult models
 │   ├── notifier.py            # Console + n8n webhook notifier
 │   ├── ontology.py            # Error taxonomy definitions
+│   ├── retrieval.py           # Example format, context limit, retrieval errors
 │   ├── data/
 │   │   └── dataset.jsonl      # 100-entry anonymized dataset
 │   ├── knowledge/
@@ -370,6 +414,12 @@ mobile-ci-rag-analyzer/
 | `BITBUCKET_PR_WORKSPACE` | _(empty)_ | Bitbucket workspace slug |
 | `BITBUCKET_PR_REPO` | _(empty)_ | Bitbucket repo slug |
 | `RAG_MIN_SCORE` | `0.60` | Minimum cosine similarity threshold |
+| `RAG_HISTORICAL_TOP_K` | `3` | Routing: examples from `historical_fixes` |
+| `RAG_TOP_K` | `1` | Routing: examples from each other module |
+| `RAG_MAX_MODULES` | `2` | Routing: modules queried per category |
+| `RAG_ALL_TOP_K` | `5` | RAG-All: examples from each module |
+| `RAG_CONTEXT_MAX_CHARS` | `8000` | Routing: context limit in characters |
+| `RAG_ALL_CONTEXT_MAX_CHARS` | `24000` | RAG-All: context limit in characters |
 
 ---
 

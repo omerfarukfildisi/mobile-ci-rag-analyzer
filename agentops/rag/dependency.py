@@ -32,6 +32,7 @@ from .qdrant_client import (
     Distance,
 )
 from .embedder import embed_text
+from ..retrieval import check_vector
 
 
 COLLECTION_NAME = "dependency_knowledge"
@@ -152,6 +153,7 @@ class DependencyResult:
     example_fix: str
     score: float
     tags: list[str] = field(default_factory=list)
+    source_ids: list[str] = field(default_factory=list)
 
 
 class DependencyRAG:
@@ -290,7 +292,7 @@ class DependencyRAG:
     ) -> list[DependencyResult]:
         self.ensure_collection()
         self.seed_defaults_if_empty()
-        vector = embed_text(query)
+        vector = check_vector(embed_text(query))
         if min_score is None:
             min_score = float(os.getenv("RAG_MIN_SCORE", "0.60"))
 
@@ -325,6 +327,7 @@ class DependencyRAG:
                 example_fix=r.payload.get("example_fix", ""),
                 score=r.score,
                 tags=r.payload.get("tags", []),
+                source_ids=r.payload.get("source_ids", []),
             )
             for r in results
             if r.score >= min_score
