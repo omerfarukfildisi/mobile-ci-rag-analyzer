@@ -6,6 +6,7 @@ from collections import Counter
 
 import requests
 
+from .github_log import failed_step
 from .log_models import CiLog, CiAnalysis, MAIN_CATEGORIES
 from .knowledge.error_knowledge import match_categories
 from .retrieval import RetrievalError, fit_context, format_historical, rag_source, strict_retrieval
@@ -182,12 +183,17 @@ class OllamaAnalyzer:
         self.strict_retrieval = False
         self._reset_routing()
 
-    def _reset_routing(self) -> None:
+    def _reset_retrieval(self) -> None:
         """What the last RAG-Routing retrieval did (nothing for other modes),
-        plus what the last analysis retrieved and what the model wrote."""
+        plus what the last analysis retrieved."""
         self.routing = {"guessed_category": None, "router": None, "rag_fallback": False}
         self.retrieval_trace = {"hint_neighbors": [], "rag_sources": [], "rag_dropped": 0}
+
+    def _reset_routing(self) -> None:
+        """_reset_retrieval, plus what the model read and wrote."""
+        self._reset_retrieval()
         self.model_text = {"root_cause": "", "explanation": "", "suggestion": ""}
+        self.model_io = {"raw_response": "", "failure_chunk": ""}
 
     def _call_ollama(self, model: str, prompt: str) -> str:
         """Ollama API'ye istek atar, ham response string döndürür."""
@@ -221,9 +227,14 @@ class OllamaAnalyzer:
         """
         Uzun logtan hata odaklı bir kesit çıkarır.
         Hiç eşleşme bulunamazsa son satırlardan bir pencere döndürür.
+        GitHub Actions logunda (##[error] satırı varsa) yalnızca başarısız adıma bakar.
         """
         if not raw_log:
             return ""
+
+        step = failed_step(raw_log)
+        if step is not None:
+            raw_log = step
 
         lines = raw_log.splitlines()
         total = len(lines)
@@ -581,11 +592,13 @@ class OllamaAnalyzer:
         self._reset_routing()
         try:
             log_chunk = self._extract_failure_chunk(log.raw_log)
+            self.model_io["failure_chunk"] = log_chunk
             guessed_category = keyword_category(log.raw_log)
             rag_query = log_chunk[-1200:] if len(log_chunk) > 1200 else log_chunk
             rag_context = self._build_rag_context(guessed_category, rag_query, log)
             prompt = self._build_analysis_prompt(log, log_chunk, rag_context)
             content = self._call_ollama(model, prompt)
+            self.model_io["raw_response"] = content
             data = self._parse_json(content)
             # Recorded before validation, so the text survives a fallback.
             self.model_text = {key: _model_text(data.get(key)) for key in self.model_text}

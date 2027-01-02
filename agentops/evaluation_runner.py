@@ -21,6 +21,8 @@ from .retrieval import RetrievalError, format_historical, rag_source, strict_ret
 # The only file the collections are seeded from (tools/seed_collections.py).
 INDEXED_DATASET = Path(__file__).parent / "data" / "dataset.jsonl"
 
+LOG_SOURCES = ("excerpt", "full")
+
 
 @dataclass
 class EvalConfig:
@@ -34,6 +36,11 @@ class EvalConfig:
     backend: str = "ollama"
     provider: str = ""
     router: str = "knn"  # RAG-Routing only
+    log_source: str = "excerpt"  # "full" reads the file in each record's full_log
+
+
+class FullLogError(ValueError):
+    """A record of a full-log run has no usable log file."""
 
 
 class EvalAnalyzer(OllamaAnalyzer):
@@ -182,6 +189,30 @@ class Evaluator:
             rows = rows[:limit]
         return rows
 
+    def load_full_logs(self, rows: list[dict[str, Any]]) -> list[str]:
+        """The log of each row, from its full_log path relative to the dataset
+        file. Raises FullLogError naming every record without a usable file."""
+        logs, problems = [], []
+        for i, row in enumerate(rows, start=1):
+            name, text, problem = row.get("full_log"), "", ""
+            if not name:
+                problem = "no full_log field"
+            else:
+                path = self.dataset_path.parent / str(name)
+                try:
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError as e:
+                    problem = f"cannot read {path}: {e.strerror}"
+                else:
+                    if not text.strip():
+                        problem = f"{path} is empty"
+            if problem:
+                problems.append(f"  {row.get('id', f'row-{i}')}: {problem}")
+            logs.append(text)
+        if problems:
+            raise FullLogError("full log missing, nothing was run:\n" + "\n".join(problems))
+        return logs
+
     @staticmethod
     def _measurements(metrics: dict[str, Any], total: float) -> dict[str, Any]:
         out = dict(metrics)
@@ -314,6 +345,11 @@ class Evaluator:
         )
 
     def run(self, cfg: EvalConfig, rows: list[dict[str, Any]]) -> dict[str, Any]:
+        if cfg.log_source not in LOG_SOURCES:
+            raise ValueError(f"unknown log source {cfg.log_source!r}")
+        # Checked for every record before anything is called.
+        full_logs = self.load_full_logs(rows) if cfg.log_source == "full" else None
+
         os.environ["ENABLE_PENDING_STORE"] = "0"
         os.environ["ENABLE_RAG_ROUTING"] = "1" if cfg.rag_enabled else "0"
         os.environ["OLLAMA_RCA_MODEL"] = cfg.model
@@ -339,6 +375,8 @@ class Evaluator:
 
         for i, row in enumerate(rows, start=1):
             log = self.to_cilog(row, i)
+            if full_logs is not None:
+                log.raw_log = full_logs[i - 1]
             gt = self.gt_main_category(row, cfg.gt_mode)
             analyzer.reset_metrics()
             excluded = ids_to_exclude(row, corpus) if cfg.loo else []
@@ -372,6 +410,8 @@ class Evaluator:
                     **analyzer.routing,
                     **analyzer.model_text,
                     **analyzer.retrieval_trace,
+                    **analyzer.model_io,
+                    "raw_log_chars": len(log.raw_log),
                     "parse_fallback": fallback,
                     "excluded_ids": excluded,
                 })
@@ -386,6 +426,8 @@ class Evaluator:
                     **analyzer.routing,
                     **analyzer.model_text,
                     **analyzer.retrieval_trace,
+                    **analyzer.model_io,
+                    "raw_log_chars": len(log.raw_log),
                 })
 
         extra = {
@@ -393,6 +435,7 @@ class Evaluator:
             "model": cfg.model,
             "provider_requested": cfg.provider,
             "loo": cfg.loo,
+            "log_source": cfg.log_source,
             "router": cfg.router if routed else None,
             "num_predict": int(os.getenv("OLLAMA_NUM_PREDICT", "180")),
             "reasoning_rows": sum(bool(r.get("reasoning_returned")) for r in per_row),
@@ -447,6 +490,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--rag", choices=["on", "off", "all"], default="on")
     p.add_argument("--router", choices=["knn", "keyword", "oracle"], default="knn",
                    help="how --rag on guesses the category; oracle uses the true label (evaluation only)")
+    p.add_argument("--log-source", choices=LOG_SOURCES, default="excerpt",
+                   help="excerpt analyzes log_chunk; full analyzes the file named in each record's "
+                        "full_log field, relative to the dataset file")
     p.add_argument("--think", choices=["auto", "on", "off"], default="auto")
     p.add_argument("--gt-mode", choices=["label", "legacy", "semantic"], default="label")
     p.add_argument("--out", default="", help="optional json output path")
@@ -479,10 +525,14 @@ def main() -> None:
         backend=args.backend,
         provider=args.provider,
         router=args.router,
+        log_source=args.log_source,
     )
     evaluator = Evaluator(args.dataset)
     rows = evaluator.load_rows(args.limit)
-    result = evaluator.run(cfg, rows)
+    try:
+        result = evaluator.run(cfg, rows)
+    except FullLogError as e:
+        raise SystemExit(f"Error: {e}")
     text = json.dumps(result, ensure_ascii=False)
     print(text)
     if args.out:

@@ -63,6 +63,8 @@ The LLM gets these sections, in this order:
 | `RAG CONTEXT` | retrieved examples | retrieval is on and something was found |
 | `TASK` | category definitions and the JSON to return | always |
 
+The excerpt is the text around lines that look like errors, at most the last 3500 characters. In a GitHub Actions log (one with a line starting with `##[error]`) only the failed step is searched: from the end of its `##[group]Run` header to its last `##[error]` line, with lines cut to 300 characters. Later steps and the post-job cleanup are left out.
+
 The similar-failures section looks like this, most frequent category first, ties to the most similar record:
 
 ```
@@ -327,6 +329,16 @@ python -m agentops.evaluation_runner \
 
 `--rag off` does no retrieval at all. In the other modes, a Qdrant, embedding or module error makes the record a hard error and the LLM is not called; finding nothing is not an error. The CLI and the service instead print a warning and continue without that part.
 
+### Full logs
+
+`--log-source excerpt` (default) analyzes each record's `log_chunk`. `--log-source full` reads the complete log from the file named in the record's `full_log` field, relative to the folder of the dataset file:
+
+```json
+{ "id": "example-001", "full_log": "logs/example-001.txt", "log_chunk": "...", "main_category": "..." }
+```
+
+If any selected record has no `full_log`, or its file is missing or empty, the run stops before any model call and lists those records. Leave-one-out keeps comparing `log_chunk`.
+
 ### Leave-one-out
 
 By default, retrieval never returns points built from the record being analyzed, or from records with an identical `log_chunk`. `--no-loo` turns this off.
@@ -346,10 +358,12 @@ OLLAMA_NUM_PREDICT=600 python -m agentops.evaluation_runner \
 
 The key is read from `OPENROUTER_API_KEY` (or the `export` line in `~/.zshrc`). `--provider` pins one provider without fallbacks. Models and providers used are listed in [docs/eval_models.md](docs/eval_models.md).
 
-Each result row records `retrieval_sec`, `llm_sec`, `total_sec`, `prompt_tokens` and `completion_tokens`; the summary has their medians.
+Each result row records `retrieval_sec`, `llm_sec`, `total_sec`, `prompt_tokens` and `completion_tokens`; the summary has their medians, and `log_source`.
 
 Each row also records what the model wrote and what it was given:
 
+- `failure_chunk`: the part of the log that goes into the prompt; `raw_log_chars`: length of the log it was taken from.
+- `raw_response`: the model's whole reply, also when it is not valid JSON; empty when there was none.
 - `root_cause`, `explanation`, `suggestion`: the model's own text, untruncated; empty when its reply could not be parsed.
 - `hint_neighbors`: record id, category and score of the neighbors behind `SIMILAR PAST FAILURES`.
 - `rag_sources`: module, `source_ids` and score of every example that reached the prompt. Hand-written dependency patterns have no `source_ids`.
@@ -375,6 +389,7 @@ mobile-ci-rag-analyzer/
 │   ├── cli.py                 # CLI entrypoint
 │   ├── evaluation_runner.py   # Batch evaluation
 │   ├── feedback_service.py    # Pending queue + promote logic
+│   ├── github_log.py          # Failed step of a GitHub Actions log
 │   ├── log_models.py          # CiLog, AnalysisResult models
 │   ├── notifier.py            # Console + n8n webhook notifier
 │   ├── ontology.py            # Error taxonomy definitions
