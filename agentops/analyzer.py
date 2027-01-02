@@ -9,7 +9,8 @@ import requests
 from .github_log import failed_step
 from .log_models import CiLog, CiAnalysis, MAIN_CATEGORIES
 from .knowledge.error_knowledge import match_categories
-from .retrieval import RetrievalError, fit_context, format_historical, rag_source, strict_retrieval
+from .retrieval import (
+    QueryEmbeddingError, RetrievalError, fit_context, format_historical, rag_source)
 
 
 # Sub-kategori → main_category map
@@ -446,9 +447,12 @@ class OllamaAnalyzer:
         )
 
     def _retrieval_failed(self, what: str, error: Exception) -> None:
-        """A warning in normal use, a RetrievalError in the evaluation."""
+        """A warning in normal use, a RetrievalError in the evaluation.
+        Without a query embedding analyze() skips RAG as a whole."""
         if self.strict_retrieval:
             raise RetrievalError(f"{what}: {error}") from error
+        if isinstance(error, QueryEmbeddingError):
+            raise error
         print(f"ℹ️ {what} atlandı: {error}")
 
     def _search_neighbors(self, historical, query: str, what: str) -> list:
@@ -487,98 +491,97 @@ class OllamaAnalyzer:
             return ""
 
         try:
-            with strict_retrieval(self.strict_retrieval):
-                router = RAGRouter(
-                    qdrant_url=os.getenv("QDRANT_URL", "http://localhost:6333"),
-                    es_url=os.getenv("ES_URL", "http://localhost:9200"),
-                )
+            router = RAGRouter(
+                qdrant_url=os.getenv("QDRANT_URL", "http://localhost:6333"),
+                es_url=os.getenv("ES_URL", "http://localhost:9200"),
+            )
 
-                # guessed_category arrives as the keyword guess.
-                used_router = self.router
-                if self.router == "oracle" and self.oracle_category not in MAIN_CATEGORIES:
-                    raise ValueError("oracle router needs the record's main_category")
-                neighbors = self._search_neighbors(
-                    router.historical, query,
-                    "RAG kNN router" if self.router == "knn" else "RAG benzer hata araması")
-                if self.router == "oracle":
-                    guessed_category = self.oracle_category
-                elif self.router == "knn":
-                    if neighbors:
-                        guessed_category = vote_category(neighbors)
-                    else:
-                        print("ℹ️ RAG kNN router atlandı: komşu yok, keyword tahmini kullanılıyor.")
-                        used_router = "keyword"
-                self.routing.update(guessed_category=guessed_category, router=used_router)
+            # guessed_category arrives as the keyword guess.
+            used_router = self.router
+            if self.router == "oracle" and self.oracle_category not in MAIN_CATEGORIES:
+                raise ValueError("oracle router needs the record's main_category")
+            neighbors = self._search_neighbors(
+                router.historical, query,
+                "RAG kNN router" if self.router == "knn" else "RAG benzer hata araması")
+            if self.router == "oracle":
+                guessed_category = self.oracle_category
+            elif self.router == "knn":
+                if neighbors:
+                    guessed_category = vote_category(neighbors)
+                else:
+                    print("ℹ️ RAG kNN router atlandı: komşu yok, keyword tahmini kullanılıyor.")
+                    used_router = "keyword"
+            self.routing.update(guessed_category=guessed_category, router=used_router)
 
-                modules = ROUTING_TABLE.get(guessed_category, ["historical"])
-                max_modules = int(os.getenv("RAG_MAX_MODULES", "2"))
-                modules = modules[:max_modules]
+            modules = ROUTING_TABLE.get(guessed_category, ["historical"])
+            max_modules = int(os.getenv("RAG_MAX_MODULES", "2"))
+            modules = modules[:max_modules]
 
-                top_k = int(os.getenv("RAG_TOP_K", "1"))
-                historical_top_k = int(os.getenv("RAG_HISTORICAL_TOP_K", "3"))
-                examples: list[tuple[str, dict]] = []
+            top_k = int(os.getenv("RAG_TOP_K", "1"))
+            historical_top_k = int(os.getenv("RAG_HISTORICAL_TOP_K", "3"))
+            examples: list[tuple[str, dict]] = []
 
-                if "historical" in modules:
-                    try:
+            if "historical" in modules:
+                try:
+                    res = router.historical.retrieve(
+                        query=query,
+                        category=guessed_category,
+                        platform=log.platform,
+                        top_k=historical_top_k,
+                    )
+                    if not res:
                         res = router.historical.retrieve(
                             query=query,
                             category=guessed_category,
-                            platform=log.platform,
+                            platform=None,
                             top_k=historical_top_k,
                         )
-                        if not res:
-                            res = router.historical.retrieve(
-                                query=query,
-                                category=guessed_category,
-                                platform=None,
-                                top_k=historical_top_k,
-                            )
-                            self.routing["rag_fallback"] = True
-                        for r in res:
-                            examples.append((format_historical(r), rag_source("historical", r)))
-                    except Exception as e:
-                        self._retrieval_failed("RAG historical", e)
+                        self.routing["rag_fallback"] = True
+                    for r in res:
+                        examples.append((format_historical(r), rag_source("historical", r)))
+                except Exception as e:
+                    self._retrieval_failed("RAG historical", e)
 
-                if "dependency" in modules:
-                    try:
-                        res = router.dependency.retrieve(
-                            query=query,
-                            platform=log.platform,
-                            top_k=top_k,
-                        )
-                        for r in res:
-                            examples.append((f"[dependency] {r.package_name}: {r.resolution}",
-                                             rag_source("dependency", r)))
-                    except Exception as e:
-                        self._retrieval_failed("RAG dependency", e)
+            if "dependency" in modules:
+                try:
+                    res = router.dependency.retrieve(
+                        query=query,
+                        platform=log.platform,
+                        top_k=top_k,
+                    )
+                    for r in res:
+                        examples.append((f"[dependency] {r.package_name}: {r.resolution}",
+                                         rag_source("dependency", r)))
+                except Exception as e:
+                    self._retrieval_failed("RAG dependency", e)
 
-                if "platform" in modules:
-                    try:
-                        res = router.platform.retrieve(
-                            query=query,
-                            platform=log.platform,
-                            top_k=top_k,
-                        )
-                        for r in res:
-                            examples.append((f"[platform] {r.title}: {r.fix}",
-                                             rag_source("platform", r)))
-                    except Exception as e:
-                        self._retrieval_failed("RAG platform", e)
+            if "platform" in modules:
+                try:
+                    res = router.platform.retrieve(
+                        query=query,
+                        platform=log.platform,
+                        top_k=top_k,
+                    )
+                    for r in res:
+                        examples.append((f"[platform] {r.title}: {r.fix}",
+                                         rag_source("platform", r)))
+                except Exception as e:
+                    self._retrieval_failed("RAG platform", e)
 
-                if "conflict" in modules:
-                    try:
-                        res = router.conflict.retrieve(
-                            query=query,
-                            platform=log.platform,
-                            top_k=top_k,
-                        )
-                        for r in res:
-                            examples.append((f"[conflict] {r.conflict_type}: {r.resolution}",
-                                             rag_source("conflict", r)))
-                    except Exception as e:
-                        self._retrieval_failed("RAG conflict", e)
+            if "conflict" in modules:
+                try:
+                    res = router.conflict.retrieve(
+                        query=query,
+                        platform=log.platform,
+                        top_k=top_k,
+                    )
+                    for r in res:
+                        examples.append((f"[conflict] {r.conflict_type}: {r.resolution}",
+                                         rag_source("conflict", r)))
+                except Exception as e:
+                    self._retrieval_failed("RAG conflict", e)
 
-                return self._fit_examples(examples, int(os.getenv("RAG_CONTEXT_MAX_CHARS", "8000")))
+            return self._fit_examples(examples, int(os.getenv("RAG_CONTEXT_MAX_CHARS", "8000")))
         except RetrievalError:
             raise
         except Exception as e:
@@ -595,7 +598,12 @@ class OllamaAnalyzer:
             self.model_io["failure_chunk"] = log_chunk
             guessed_category = keyword_category(log.raw_log)
             rag_query = log_chunk[-1200:] if len(log_chunk) > 1200 else log_chunk
-            rag_context = self._build_rag_context(guessed_category, rag_query, log)
+            try:
+                rag_context = self._build_rag_context(guessed_category, rag_query, log)
+            except QueryEmbeddingError as e:
+                print(f"ℹ️ RAG atlandı, analiz RAG'siz sürüyor: {e}")
+                self._reset_retrieval()
+                rag_context = ""
             prompt = self._build_analysis_prompt(log, log_chunk, rag_context)
             content = self._call_ollama(model, prompt)
             self.model_io["raw_response"] = content

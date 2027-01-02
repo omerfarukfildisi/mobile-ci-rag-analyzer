@@ -376,6 +376,89 @@ class RagContextTest(unittest.TestCase):
         prompts, _, analysis = self._analyze_normally()
         self.assertEqual((len(prompts), analysis.main_category), (1, "resource"))
 
+    def test_without_a_query_embedding_rag_is_skipped_with_one_warning(self) -> None:
+        self._index("n1")
+        self.vectors[QUERY_LOG] = [0.0] * 768
+        with mock.patch.object(self.client, "search", side_effect=AssertionError("searched")):
+            [prompt], printed, analysis = self._analyze_normally()
+        self.assertEqual(printed.count("atlandı"), 1, printed)
+        self.assertIn("RAG atlandı", printed)
+        self.assertNotIn(HINT_TITLE, prompt)
+        self.assertNotIn("RAG CONTEXT", prompt)
+        self.assertEqual(analysis.main_category, "resource")
+
+    def test_an_embedding_lost_midway_also_skips_the_whole_rag(self) -> None:
+        self._index("n1")
+        with mock.patch.object(self.platform, "embed_text", lambda text: [0.0] * 768):
+            [prompt], printed, _ = self._analyze_normally()  # signing: historical + platform
+            self._assert_hard_error_without_llm(({}, {"rag_all": True}), "embedding failed")
+        self.assertEqual(printed.count("atlandı"), 1, printed)
+        self.assertNotIn(HINT_TITLE, prompt)
+        self.assertNotIn("<n1>", prompt)
+
+    def test_records_without_an_embedding_are_never_written(self) -> None:
+        from agentops.retrieval import EmbeddingError
+
+        platform = lambda name: self.platform.PlatformRecord(
+            title=name, error_pattern="e", explanation="x", fix="f", platform="ios",
+            tool="xcode", tool_version="", source="jenkins")
+        conflict = lambda name: self.conflict.ConflictRecord(
+            conflict_snippet=name, resolution="r", resolved_snippet="", conflict_type="semantic",
+            file_type="other", platform="ios", explanation="x")
+        dependency = lambda name: self.dependency.DependencyRecord(
+            package_name=name, error_pattern="e", resolution="r", manifest_type="spm",
+            platform="ios", example_fix="")
+        self.vectors["<bad>"] = [0.0] * 768
+        for rag, record in ((self.historical_fix.HistoricalFixRAG(), self._record),
+                            (self.platform.PlatformKnowledgeRAG(), platform),
+                            (self.conflict.ConflictResolutionRAG(), conflict),
+                            (self.dependency.DependencyRAG(), dependency)):
+            good, bad = record("good"), record("<bad>")
+            for write in (lambda: rag.index(bad), lambda: rag.index_batch([good, bad])):
+                with self.assertRaisesRegex(EmbeddingError, rag.collection_name):
+                    write()
+                self.assertEqual(rag.count(), 0, rag.collection_name)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rag.index_batch([good])
+            self.assertEqual(rag.count(), 1)
+
+    def test_a_failed_promote_keeps_the_pending_record(self) -> None:
+        from fastapi import HTTPException
+
+        from agentops import feedback_service as service
+        from agentops.rag import pending_store
+
+        for attr, value in (("QdrantClient", lambda **kwargs: self.client),
+                            ("embed_text", lambda text: _vector(1.0))):
+            patcher = mock.patch.object(pending_store, attr, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        store = pending_store.PendingStore()
+        request = service.FeedbackRequest(run_id=7, status="merged", pr_title="the fix")
+        with contextlib.redirect_stdout(io.StringIO()):
+            store.write(pending_store.PendingRecord(
+                run_id=7, pipeline_name="p", branch="b", platform="ios", commit_sha="c",
+                main_category="signing", category="x", root_cause="r", explanation="e",
+                suggestion="s", confidence=1.0, failure_chunk="<promoted>"))
+            self.vectors["<promoted>"] = [0.0] * 768
+
+            with self.assertRaises(HTTPException) as caught:
+                service.receive_feedback(request)
+            self.assertEqual(caught.exception.status_code, 503)
+            self.assertIn("run_id=7", caught.exception.detail)
+            self.assertIn("embedding failed", caught.exception.detail)
+
+            result = service.promote_by_run_id(7)
+            self.assertIs(result["promoted"], False)
+            self.assertIn("embedding failed", result["message"])
+
+            self.assertIsNotNone(store.get_by_run_id(7))
+            self.assertEqual(self.historical_fix.HistoricalFixRAG().count(), 0)
+
+            self.vectors["<promoted>"] = _vector(0.5)
+            self.assertTrue(service.receive_feedback(request).promoted)
+            self.assertIsNone(store.get_by_run_id(7))
+
     # -- result rows ------------------------------------------------------
 
     def test_rows_carry_the_model_text_untruncated(self) -> None:

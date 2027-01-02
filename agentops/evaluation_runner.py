@@ -15,7 +15,7 @@ import requests
 from .analyzer import OllamaAnalyzer
 from .log_models import CiLog
 from .loo import exclude_source_ids, ids_to_exclude
-from .retrieval import RetrievalError, format_historical, rag_source, strict_retrieval
+from .retrieval import RetrievalError, format_historical, rag_source
 
 
 # The only file the collections are seeded from (tools/seed_collections.py).
@@ -122,33 +122,32 @@ class RAGAllAnalyzer(EvalAnalyzer):
             self._retrieval_failed("RAG import", e)
             return ""
         try:
-            with strict_retrieval(self.strict_retrieval):
-                router = RAGRouter(
-                    es_url=os.getenv("ES_URL", "http://localhost:9200"),
-                )
-                self._search_neighbors(router.historical, query, "RAG benzer hata araması")
-                # RAG-All baseline: no routing — query every module with mild
-                # context. Should be a middle-ground between No-RAG (no help)
-                # and RAG-Routing (targeted, filtered help).
-                top_k = int(os.getenv("RAG_ALL_TOP_K", "5"))
-                examples: list[tuple[str, dict]] = []
-                # RAG-All baseline: query EVERY module (including dependency) with
-                # NO category/platform filtering and a generous top_k. This is the
-                # honest "throw everything at the prompt" comparison: high recall,
-                # high noise, no routing logic.
-                for module, retriever, formatter in [
-                    ("historical",  lambda: router.historical.retrieve(query=query, category=None, platform=None, top_k=top_k), format_historical),
-                    ("platform",    lambda: router.platform.retrieve(query=query, platform=None, top_k=top_k),                  lambda r: f"[platform] {r.title}: {r.fix}"),
-                    ("conflict",    lambda: router.conflict.retrieve(query=query, platform=None, top_k=top_k),                  lambda r: f"[conflict] {r.conflict_type}: {r.resolution}"),
-                    ("dependency",  lambda: router.dependency.retrieve(query=query, platform=None, top_k=top_k),                lambda r: f"[dependency] {r.package_name}: {r.resolution}"),
-                ]:
-                    try:
-                        for r in retriever():
-                            examples.append((formatter(r), rag_source(module, r)))
-                    except Exception as e:
-                        self._retrieval_failed(f"RAG {module}", e)
-                return self._fit_examples(
-                    examples, int(os.getenv("RAG_ALL_CONTEXT_MAX_CHARS", "24000")))
+            router = RAGRouter(
+                es_url=os.getenv("ES_URL", "http://localhost:9200"),
+            )
+            self._search_neighbors(router.historical, query, "RAG benzer hata araması")
+            # RAG-All baseline: no routing — query every module with mild
+            # context. Should be a middle-ground between No-RAG (no help)
+            # and RAG-Routing (targeted, filtered help).
+            top_k = int(os.getenv("RAG_ALL_TOP_K", "5"))
+            examples: list[tuple[str, dict]] = []
+            # RAG-All baseline: query EVERY module (including dependency) with
+            # NO category/platform filtering and a generous top_k. This is the
+            # honest "throw everything at the prompt" comparison: high recall,
+            # high noise, no routing logic.
+            for module, retriever, formatter in [
+                ("historical",  lambda: router.historical.retrieve(query=query, category=None, platform=None, top_k=top_k), format_historical),
+                ("platform",    lambda: router.platform.retrieve(query=query, platform=None, top_k=top_k),                  lambda r: f"[platform] {r.title}: {r.fix}"),
+                ("conflict",    lambda: router.conflict.retrieve(query=query, platform=None, top_k=top_k),                  lambda r: f"[conflict] {r.conflict_type}: {r.resolution}"),
+                ("dependency",  lambda: router.dependency.retrieve(query=query, platform=None, top_k=top_k),                lambda r: f"[dependency] {r.package_name}: {r.resolution}"),
+            ]:
+                try:
+                    for r in retriever():
+                        examples.append((formatter(r), rag_source(module, r)))
+                except Exception as e:
+                    self._retrieval_failed(f"RAG {module}", e)
+            return self._fit_examples(
+                examples, int(os.getenv("RAG_ALL_CONTEXT_MAX_CHARS", "24000")))
         except RetrievalError:
             raise
         except Exception as e:

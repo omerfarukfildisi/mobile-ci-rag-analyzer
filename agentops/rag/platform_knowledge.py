@@ -32,7 +32,7 @@ from .qdrant_client import (
     Distance,
 )
 from .embedder import embed_text
-from ..retrieval import check_vector
+from ..retrieval import check_query_vector, check_record_vector
 
 
 COLLECTION_NAME = "platform_knowledge"
@@ -129,7 +129,7 @@ class PlatformKnowledgeRAG:
             print(f"ℹ️  Collection '{self.collection_name}' zaten mevcut.")
 
     def index(self, record: PlatformRecord) -> str:
-        vector = embed_text(record.get_embed_text())
+        vector = check_record_vector(embed_text(record.get_embed_text()), self.collection_name)
         point_id = record.get_id()
         self.client.upsert(
             collection_name=self.collection_name,
@@ -140,7 +140,7 @@ class PlatformKnowledgeRAG:
     def index_batch(self, records: list[PlatformRecord]) -> list[str]:
         points, ids = [], []
         for record in records:
-            vector = embed_text(record.get_embed_text())
+            vector = check_record_vector(embed_text(record.get_embed_text()), self.collection_name)
             point_id = record.get_id()
             points.append(PointStruct(id=point_id, vector=vector, payload=record.to_payload()))
             ids.append(point_id)
@@ -156,7 +156,7 @@ class PlatformKnowledgeRAG:
         top_k: int = 5,
     ) -> list[PlatformResult]:
         self.ensure_collection()
-        vector = check_vector(embed_text(query))
+        vector = check_query_vector(embed_text(query))
 
         conditions = []
         if platform:

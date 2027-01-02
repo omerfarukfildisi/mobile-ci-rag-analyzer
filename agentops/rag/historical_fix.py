@@ -30,7 +30,7 @@ from .qdrant_client import (
     Distance,
 )
 from .embedder import embed_text
-from ..retrieval import check_vector
+from ..retrieval import check_query_vector, check_record_vector
 
 
 COLLECTION_NAME = "historical_fixes"
@@ -150,7 +150,7 @@ class HistoricalFixRAG:
         Returns: point ID
         """
         text = record.get_embed_text()
-        vector = embed_text(text)
+        vector = check_record_vector(embed_text(text), self.collection_name)
         point_id = record.get_id()
 
         self.client.upsert(
@@ -174,7 +174,7 @@ class HistoricalFixRAG:
 
         for record in records:
             text = record.get_embed_text()
-            vector = embed_text(text)
+            vector = check_record_vector(embed_text(text), self.collection_name)
             point_id = record.get_id()
 
             points.append(
@@ -213,7 +213,7 @@ class HistoricalFixRAG:
             platform: Filtre — ios | android | shared (opsiyonel)
             top_k: Kaç sonuç döndürülsün
         """
-        vector = check_vector(embed_text(query))
+        vector = check_query_vector(embed_text(query))
 
         # Filtre oluştur
         conditions = []

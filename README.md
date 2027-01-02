@@ -327,7 +327,9 @@ python -m agentops.evaluation_runner \
 
 `--rag` takes `on` (routing), `off` (no retrieval) or `all`. `--limit` defaults to 5 records; `0` runs the whole dataset.
 
-`--rag off` does no retrieval at all. In the other modes, a Qdrant, embedding or module error makes the record a hard error and the LLM is not called; finding nothing is not an error. The CLI and the service instead print a warning and continue without that part.
+`--rag off` does no retrieval at all. In the other modes, a Qdrant, embedding or module error makes the record a hard error and the LLM is not called; finding nothing is not an error. The CLI and the service instead print a warning and continue without that part; when the query cannot be embedded, they skip retrieval as a whole.
+
+A record that cannot be embedded is never written to the four RAG collections: indexing raises an error, and a batch is written completely or not at all. If this happens while promoting a pending analysis, the pending record is kept; `/feedback` answers 503 and can be called again.
 
 ### Full logs
 

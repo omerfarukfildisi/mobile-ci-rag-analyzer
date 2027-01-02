@@ -32,7 +32,7 @@ from .qdrant_client import (
     Distance,
 )
 from .embedder import embed_text
-from ..retrieval import check_vector
+from ..retrieval import check_query_vector, check_record_vector
 
 
 COLLECTION_NAME = "dependency_knowledge"
@@ -186,7 +186,7 @@ class DependencyRAG:
             print(f"ℹ️  Collection '{self.collection_name}' zaten mevcut.")
 
     def index(self, record: DependencyRecord) -> str:
-        vector = embed_text(record.get_embed_text())
+        vector = check_record_vector(embed_text(record.get_embed_text()), self.collection_name)
         point_id = record.get_id()
         self.client.upsert(
             collection_name=self.collection_name,
@@ -197,7 +197,7 @@ class DependencyRAG:
     def index_batch(self, records: list[DependencyRecord]) -> list[str]:
         points, ids = [], []
         for record in records:
-            vector = embed_text(record.get_embed_text())
+            vector = check_record_vector(embed_text(record.get_embed_text()), self.collection_name)
             point_id = record.get_id()
             points.append(PointStruct(id=point_id, vector=vector, payload=record.to_payload()))
             ids.append(point_id)
@@ -292,7 +292,7 @@ class DependencyRAG:
     ) -> list[DependencyResult]:
         self.ensure_collection()
         self.seed_defaults_if_empty()
-        vector = check_vector(embed_text(query))
+        vector = check_query_vector(embed_text(query))
         if min_score is None:
             min_score = float(os.getenv("RAG_MIN_SCORE", "0.60"))
 

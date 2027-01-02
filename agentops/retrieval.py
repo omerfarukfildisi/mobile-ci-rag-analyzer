@@ -7,34 +7,34 @@ without loading the Qdrant client.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from contextvars import ContextVar
-from typing import Any, Iterator
+from typing import Any
 
 HISTORICAL_LOG_TAIL_CHARS = 300
 
 
 class RetrievalError(RuntimeError):
-    """A search or an embedding failed during a strict (evaluation) retrieval."""
+    """A search or an embedding failed in the evaluation."""
 
 
-_STRICT: ContextVar[bool] = ContextVar("strict_retrieval", default=False)
+class EmbeddingError(RuntimeError):
+    """embed_text returned a zero vector, which is how it reports a failure."""
 
 
-@contextmanager
-def strict_retrieval(strict: bool) -> Iterator[None]:
-    """Within this block a failed embedding raises instead of being searched."""
-    token = _STRICT.set(strict)
-    try:
-        yield
-    finally:
-        _STRICT.reset(token)
+class QueryEmbeddingError(EmbeddingError):
+    """The query could not be embedded, so no module can be searched."""
 
 
-def check_vector(vector: list[float]) -> list[float]:
-    """embed_text returns a zero vector when it fails; strict mode rejects it."""
-    if _STRICT.get() and not any(vector):
-        raise RetrievalError("embedding failed: zero query vector")
+def check_query_vector(vector: list[float]) -> list[float]:
+    if not any(vector):
+        raise QueryEmbeddingError("embedding failed: zero query vector")
+    return vector
+
+
+def check_record_vector(vector: list[float], collection: str) -> list[float]:
+    if not any(vector):
+        raise EmbeddingError(
+            f"embedding failed: zero vector for a {collection} record, nothing was written "
+            "(is Ollama running with nomic-embed-text?)")
     return vector
 
 

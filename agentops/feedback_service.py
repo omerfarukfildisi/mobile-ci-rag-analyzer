@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from .log_models import CiLog
 from .analyzer import OllamaAnalyzer
+from .retrieval import EmbeddingError
 
 app = FastAPI(title="AgentOps Feedback", version="0.1.0")
 
@@ -53,6 +54,11 @@ class ConflictAnalyzeResponse(BaseModel):
     target_branch: str
     pr_id: str
     analysis: dict
+
+
+def _promote_failed(run_id: int, error: EmbeddingError) -> str:
+    return (f"run_id={run_id} promote edilemedi, kayıt pending'de duruyor; "
+            f"Ollama çalışınca tekrar deneyin. ({error})")
 
 
 @app.get("/health")
@@ -113,7 +119,10 @@ def receive_feedback(req: FeedbackRequest):
 
     rag = HistoricalFixRAG()
     rag.ensure_collection()
-    point_id = rag.index(fix_record)
+    try:
+        point_id = rag.index(fix_record)
+    except EmbeddingError as e:
+        raise HTTPException(status_code=503, detail=_promote_failed(req.run_id, e))
 
     # Pending'ten sil
     store.delete_by_run_id(req.run_id)
@@ -208,7 +217,10 @@ def promote_by_run_id(
 
     rag = HistoricalFixRAG()
     rag.ensure_collection()
-    point_id = rag.index(fix_record)
+    try:
+        point_id = rag.index(fix_record)
+    except EmbeddingError as e:
+        return {"promoted": False, "message": _promote_failed(run_id, e)}
 
     store.delete_by_run_id(run_id)
 
