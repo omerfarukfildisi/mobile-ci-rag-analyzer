@@ -32,6 +32,7 @@ class EvalConfig:
     loo: bool = True
     backend: str = "ollama"
     provider: str = ""
+    router: str = "knn"  # RAG-Routing only
 
 
 class EvalAnalyzer(OllamaAnalyzer):
@@ -88,6 +89,7 @@ class EvalAnalyzer(OllamaAnalyzer):
         self.last_usage: dict[str, Any] = {}
         self.llm_error: Exception | None = None
         self.fell_back = False
+        self._reset_routing()
 
     def _ontology_fallback(self, log: CiLog):
         self.fell_back = True
@@ -317,7 +319,9 @@ class Evaluator:
             client = OpenRouterClient(cfg.model, cfg.provider)
 
         analyzer_cls = RAGAllAnalyzer if cfg.rag_all else EvalAnalyzer
-        analyzer: EvalAnalyzer = analyzer_cls(rca_model=cfg.model, think=cfg.think, client=client)
+        analyzer: EvalAnalyzer = analyzer_cls(
+            rca_model=cfg.model, think=cfg.think, client=client, router=cfg.router)
+        routed = cfg.rag_enabled and not cfg.rag_all
 
         latencies: list[float] = []
         correct = 0
@@ -335,6 +339,8 @@ class Evaluator:
             excluded = ids_to_exclude(row, corpus) if cfg.loo else []
             t0 = time.perf_counter()
             try:
+                if routed and cfg.router == "oracle":
+                    analyzer.oracle_category = self.gt_main_category_label(row)
                 with exclude_source_ids(excluded):
                     out = analyzer.analyze(log)
                 dt = time.perf_counter() - t0
@@ -358,6 +364,7 @@ class Evaluator:
                     "confidence": round(float(getattr(out, "confidence", 0.0) or 0.0), 3),
                     "latency_sec": round(dt, 3),
                     **self._measurements(analyzer.metrics, dt),
+                    **analyzer.routing,
                     "parse_fallback": fallback,
                     "excluded_ids": excluded,
                 })
@@ -369,6 +376,7 @@ class Evaluator:
                     "pred": "",
                     "ok": False,
                     "error": str(e)[:200],
+                    **analyzer.routing,
                 })
 
         extra = {
@@ -376,6 +384,7 @@ class Evaluator:
             "model": cfg.model,
             "provider_requested": cfg.provider,
             "loo": cfg.loo,
+            "router": cfg.router if routed else None,
             "num_predict": int(os.getenv("OLLAMA_NUM_PREDICT", "180")),
             "reasoning_rows": sum(bool(r.get("reasoning_returned")) for r in per_row),
         }
@@ -427,6 +436,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--model", default="llama3.1:8b")
     p.add_argument("--name", default="RAG-Routing (8B, ours)")
     p.add_argument("--rag", choices=["on", "off", "all"], default="on")
+    p.add_argument("--router", choices=["knn", "keyword", "oracle"], default="knn",
+                   help="how --rag on guesses the category; oracle uses the true label (evaluation only)")
     p.add_argument("--think", choices=["auto", "on", "off"], default="auto")
     p.add_argument("--gt-mode", choices=["label", "legacy", "semantic"], default="label")
     p.add_argument("--out", default="", help="optional json output path")
@@ -458,6 +469,7 @@ def main() -> None:
         loo=not args.no_loo,
         backend=args.backend,
         provider=args.provider,
+        router=args.router,
     )
     evaluator = Evaluator(args.dataset)
     rows = evaluator.load_rows(args.limit)

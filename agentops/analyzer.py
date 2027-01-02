@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections import Counter
 
 import requests
 
@@ -68,6 +69,46 @@ def resolve_main_category(sub_category: str) -> str:
     return SUB_TO_MAIN.get(sub_category.lower().strip(), "build_artifact")
 
 
+# How RAG-Routing guesses the category it routes on. "oracle" takes the true
+# label from the caller and is for evaluation only.
+ROUTERS = ("knn", "keyword", "oracle")
+KNN_ROUTER_K = 5
+
+# The table of docs/labeling_guideline.md, verbatim (a test keeps them equal).
+CATEGORY_DEFINITIONS = """\
+| Rule | Category | Definition |
+| --- | --- | --- |
+| R1 | merge_conflict | Git integration failures: merge conflicts (content, add/add, modify/delete) and push rejections caused by branch divergence (non-fast-forward). |
+| R2 | signing | Code signing: provisioning profile, signing identity, certificate, keystore, export/signing step, and toolchain failures while loading the signing configuration (e.g. AGP signing config). |
+| R3 | authentication | Authentication/authorization: invalid or missing credentials, tokens, permission errors. Applies even during package resolution when the root cause is authorization. |
+| R4 | dependency | Package/dependency resolution (SPM, CocoaPods, Gradle): a package cannot be downloaded or resolved, missing package or local package path, missing dependency declaration. Network/DNS failures during package resolution belong here. Failures that surface at compile time after packages resolved (symbol conflicts, build plugin artifacts, kapt) belong to R6. |
+| R5 | resource | Infrastructure: agent disconnects, disk, memory/daemon crashes, lock contention, timeouts, manual aborts, and network/connectivity failures outside package resolution (clone, upload connection, webhook DNS). |
+| R6 | build_artifact | Code and configuration: compile, link, test, lint failures (including package-induced compile errors); pipeline/Jenkinsfile, scheme, branch and tool configuration errors; upload/distribution steps where the script cannot process the server response. |"""
+
+
+def keyword_category(raw_log: str) -> str:
+    """Category of the best ontology pattern match."""
+    matches = match_categories(raw_log, top_k=3)
+    return resolve_main_category(matches[0].name) if matches else "resource"
+
+
+def vote_category(neighbors: list) -> str:
+    """Majority category of the neighbors (objects with .category and .score).
+    A tie goes to the tied category holding the most similar neighbor."""
+    ranked = sorted(neighbors, key=lambda n: n.score, reverse=True)
+    counts = Counter(n.category for n in ranked)
+    best = max(counts.values())
+    return next(n.category for n in ranked if counts[n.category] == best)
+
+
+def knn_category(historical, query: str) -> str:
+    """Vote of the most similar historical fixes, with no category or platform
+    filter. Leave-one-out exclusions apply. Empty string without neighbors."""
+    neighbors = historical.retrieve(
+        query=query, category=None, platform=None, top_k=KNN_ROUTER_K)
+    return vote_category(neighbors) if neighbors else ""
+
+
 class SimpleAnalyzer:
     """
     Demo / fallback analizci.
@@ -99,12 +140,22 @@ class OllamaAnalyzer:
         classification_model: str = "llama3.1:8b",
         rca_model: str = "llama3.1:8b",
         base_url: str = "http://localhost:11434",
+        router: str = "knn",
     ) -> None:
         classification_model = os.getenv("OLLAMA_CLASSIFICATION_MODEL", classification_model)
         rca_model = os.getenv("OLLAMA_RCA_MODEL", rca_model)
         self.classification_model = classification_model
         self.rca_model = rca_model
         self.base_url = base_url.rstrip("/")
+        if router not in ROUTERS:
+            raise ValueError(f"unknown router {router!r}")
+        self.router = router
+        self.oracle_category = ""  # set per record by the evaluation runner
+        self._reset_routing()
+
+    def _reset_routing(self) -> None:
+        """What the last RAG-Routing retrieval did (nothing for other modes)."""
+        self.routing = {"guessed_category": None, "router": None, "rag_fallback": False}
 
     def _call_ollama(self, model: str, prompt: str) -> str:
         """Ollama API'ye istek atar, ham response string döndürür."""
@@ -338,6 +389,7 @@ class OllamaAnalyzer:
             "=== TASK ===\n"
             "Analyze this failure and return final output. main_category MUST be exactly one of:\n"
             "  build_artifact | dependency | merge_conflict | signing | authentication | resource\n\n"
+            f"{CATEGORY_DEFINITIONS}\n\n"
             "Return ONLY this JSON:\n"
             "{\n"
             '  "main_category": "...",\n'
@@ -365,14 +417,33 @@ class OllamaAnalyzer:
             return ""
 
         try:
-            modules = ROUTING_TABLE.get(guessed_category, ["historical"])
-            max_modules = int(os.getenv("RAG_MAX_MODULES", "2"))
-            modules = modules[:max_modules]
-
             router = RAGRouter(
                 qdrant_url=os.getenv("QDRANT_URL", "http://localhost:6333"),
                 es_url=os.getenv("ES_URL", "http://localhost:9200"),
             )
+
+            # guessed_category arrives as the keyword guess.
+            used_router = self.router
+            if self.router == "oracle":
+                if self.oracle_category not in MAIN_CATEGORIES:
+                    raise ValueError("oracle router needs the record's main_category")
+                guessed_category = self.oracle_category
+            elif self.router == "knn":
+                try:
+                    voted = knn_category(router.historical, query)
+                except Exception as e:
+                    print(f"ℹ️ RAG kNN router atlandı: {e}")
+                    voted = ""
+                if voted:
+                    guessed_category = voted
+                else:
+                    print("ℹ️ RAG kNN router atlandı: komşu yok, keyword tahmini kullanılıyor.")
+                    used_router = "keyword"
+            self.routing.update(guessed_category=guessed_category, router=used_router)
+
+            modules = ROUTING_TABLE.get(guessed_category, ["historical"])
+            max_modules = int(os.getenv("RAG_MAX_MODULES", "2"))
+            modules = modules[:max_modules]
 
             top_k = int(os.getenv("RAG_TOP_K", "1"))
             summary: list[str] = []
@@ -385,6 +456,14 @@ class OllamaAnalyzer:
                         platform=log.platform,
                         top_k=top_k,
                     )
+                    if not res:
+                        res = router.historical.retrieve(
+                            query=query,
+                            category=guessed_category,
+                            platform=None,
+                            top_k=top_k,
+                        )
+                        self.routing["rag_fallback"] = True
                     for r in res:
                         summary.append(f"[historical] {r.fix_description}")
                 except Exception as e:
@@ -439,6 +518,7 @@ class OllamaAnalyzer:
         # Tek çağrı: classification + rca birlikte
         model = self.rca_model
         print(f"⚡ Analysis [{model}]...")
+        self._reset_routing()
         try:
             matches = match_categories(log.raw_log, top_k=3)
             if matches:
@@ -452,7 +532,7 @@ class OllamaAnalyzer:
                 ontology_hint = "No strong pattern match found."
 
             log_chunk = self._extract_failure_chunk(log.raw_log)
-            guessed_category = resolve_main_category(matches[0].name) if matches else "resource"
+            guessed_category = keyword_category(log.raw_log)
             rag_query = log_chunk[-1200:] if len(log_chunk) > 1200 else log_chunk
             rag_context = self._build_rag_context(guessed_category, rag_query, log)
             prompt = self._build_analysis_prompt(log, log_chunk, ontology_hint, rag_context)
